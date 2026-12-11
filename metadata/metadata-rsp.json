@@ -20,6 +20,7 @@
             "targets": [
                 "tanmatsu"
             ],
+            "external_only": true,
             "revision": 1,
             "bsp_version": 1,
             "type": "appfs",
