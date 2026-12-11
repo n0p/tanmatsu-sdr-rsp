@@ -1,5 +1,4 @@
 # Native SDRplay RSPdx R2 on the USB-A port. No WiFi, no ESP-Hosted, no network bridge.
-# CONFIG_SDRPLAY_NET is not set
 CONFIG_RSPDX_NATIVE=y
 # No task priorities here: CONFIG_ESP_MAIN_TASK_PRIORITY and CONFIG_USB_HOST_TASK_PRIORITY do not
 # exist in ESP-IDF v6.0.2 / espressif/usb, kconfgen drops them. The UI loop runs in the main task,
