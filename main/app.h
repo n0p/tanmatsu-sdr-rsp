@@ -435,11 +435,16 @@ extern volatile float g_ui_fps;
 extern volatile int   g_step_idx;
 
 // Tuning helpers shared by the keyboard and the console.
-// Below 24 MHz only dongles with direct sampling (RTL-SDR Blog V3 and compatibles) or an HF
-// upconverter (V4) can tune. The lowest channel is the driver's 24 kHz plus the LO offset.
-// The network variant drives an RSPdx R2, which covers 1 kHz - 2 GHz; the bridge still needs the
-// channel to sit fs/4 above its LO, so the floor is the LO offset plus a little.
-#ifdef CONFIG_SDRPLAY_NET
+// The native RSPdx-R2 build tunes from its own plan, 1 kHz - 2 GHz, with the HF rows going through
+// the tuner's AM input and its 120 MHz upconverter. One limit is ours: the source places the channel
+// fs/4 above the tuner's LO (288 kHz at 1.152 MS/s), so a channel below that would need a negative
+// LO. The floor here is therefore just above fs/4, not the chip's 1 kHz.
+// The RTL-SDR build needs direct sampling (Blog V3 and compatibles) or an HF upconverter (V4) below
+// 24 MHz, and the network bridge puts the channel fs/4 above its own LO as well.
+#ifdef CONFIG_RSPDX_NATIVE
+#define FREQ_MIN_HZ (SRC_RATE_1152 / 4 + 2000u)
+#define FREQ_MAX_HZ 2000000000u
+#elif defined(CONFIG_SDRPLAY_NET)
 #define FREQ_MIN_HZ (100000u + RTL_LO_OFFSET)
 #define FREQ_MAX_HZ 2000000000u
 #else

@@ -88,6 +88,12 @@ static void dump_base64(const char* kind, const char* header, const uint8_t* buf
 }
 
 extern volatile uint32_t g_loop_stage;
+// components/esp_rspdx/src/rspdx_tune.c: the plan row, the synthesizer frequency, register 0 and the
+// front-end expander word of the last tune. Printed here because the driver's log shares this USB
+// CDC with the console protocol.
+#ifdef CONFIG_RSPDX_NATIVE
+extern volatile uint32_t g_rspdx_tune_row_khz, g_rspdx_tune_flo_khz, g_rspdx_tune_reg0, g_rspdx_tune_exp;
+#endif
 // radio.c: mean microseconds per 16 KB block spent in stage 1 and in the channel filters, over the
 // last second. cpu/dec above are permille of the same second, so the share is
 //   stage1_us * blocks_per_second / 10000  (blocks_per_second = sps / 8192)
@@ -112,7 +118,11 @@ static void cmd_stat(void) {
         "#STAT ver=%s status=%s freq=%u mode=%s gain_idx=%d gain=%d ppm=%d sq=%d vol=%d zoom=%d step=%d sps=%u "
         "drops=%u cpu=%u dec=%u stage1_us=%u chan_us=%u chan_db=%.1f adc=%u..%u clip=%u blocks=%u sql_open=%d "
         "fps=%.1f heap_int=%u heap_blk=%u heap_psram=%u stage=%u blit_us=%u text_us=%u draw_us=%u ui_us=%u spec_us=%u "
-        "wf_us=%u tmax=%u,%u,%u,%u,%u,%u\n",
+        "wf_us=%u tmax=%u,%u,%u,%u,%u,%u"
+#ifdef CONFIG_RSPDX_NATIVE
+        " tune=%u/%u/%05x/%04x"
+#endif
+        "\n",
         APP_VERSION, status_name(g_stat.status), (unsigned)g_set.freq_hz, mode_names[g_set.mode], gi,
         (gi >= 0 && gi < g_stat.gain_count) ? g_stat.gains[gi] : -1, g_set.ppm, g_set.squelch_db, g_set.volume,
         (int)g_set.zoom, g_step_idx, (unsigned)g_stat.effective_sps, (unsigned)g_stat.drops,
@@ -125,7 +135,12 @@ static void cmd_stat(void) {
         (unsigned)g_stat.ui_text_us, (unsigned)g_stat.ui_draw_us, (unsigned)g_stat.ui_total_us,
         (unsigned)g_stat.ui_spec_us, (unsigned)g_stat.ui_wf_us, (unsigned)g_stat.ui_max_us[0], (unsigned)g_stat.ui_max_us[1],
         (unsigned)g_stat.ui_max_us[2], (unsigned)g_stat.ui_max_us[3], (unsigned)g_stat.ui_max_us[4],
-        (unsigned)g_stat.ui_max_us[5]);
+        (unsigned)g_stat.ui_max_us[5]
+#ifdef CONFIG_RSPDX_NATIVE
+        , (unsigned)g_rspdx_tune_row_khz, (unsigned)g_rspdx_tune_flo_khz, (unsigned)g_rspdx_tune_reg0,
+        (unsigned)g_rspdx_tune_exp
+#endif
+        );
     ui_perf_reset();
     con_printf("#TEXT %s\n", g_stat.status_text);
     con_printf("#TUNE step_hz=%u direct=%d rtl_agc=%d soft_off=%d vfo=%d bank=%d mem_ui=%d ts_dmr=%d ts_tetra=%d speaker_ts=%d "
@@ -550,6 +565,27 @@ static void handle_line(char* line) {
         // A/B of the spectrum transform: esp-dsp's radix-2 (1) against the built-in loop (0).
         int want = (*args ? atoi(args) : -1);
         con_printf("#OK fftesp=%d\n", dsp_fft_esp_set(want));
+    } else if (strcmp(line, "ant") == 0) {
+        // Antenna port of the front end: 0 = A, 1 = B, 2 = C (the RSPdx-R2 has three).
+        int a = *args ? atoi(args) : -1;
+        if (a < 0 || a > 2) {
+            con_printf("#ERR ant needs 0..2 (now %d)\n", g_set.antenna);
+        } else {
+            g_set.antenna = a;
+            settings_mark_dirty();
+            con_printf("#OK ant=%d (%c)\n", a, 'A' + a);
+        }
+    } else if (strcmp(line, "rate") == 0) {
+        // Sample rate by index (see SRC_RATE_COUNT in app.h). The front end keeps streaming at
+        // 1.152 MS/s; only the DSP decimation changes, so this is safe while running.
+        int idx = *args ? atoi(args) : -1;
+        if (idx < 0 || idx >= SRC_RATE_COUNT) {
+            con_printf("#ERR rate needs 0..%d (now %d)\n", SRC_RATE_COUNT - 1, g_set.rate_idx);
+        } else {
+            g_set.rate_idx = idx;
+            settings_mark_dirty();
+            con_printf("#OK rate=%u idx=%d\n", (unsigned)src_rate_table[idx], idx);
+        }
     } else if (strcmp(line, "pie") == 0) {
         // Tries the int16 vector kernel against the C loop and enables it if they agree. stage1_us
         // and the USB callback's share of core 0 are the numbers to watch.

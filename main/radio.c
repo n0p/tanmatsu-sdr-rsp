@@ -776,8 +776,23 @@ static void stream_loop(uint32_t started_freq, int started_ppm, int started_rate
     apply_antenna(cur_ant);
 
     while (!evt_disconnected) {
-        // A rate change re-plans the stage-1 filters and restarts the front end.
-        if (g_set.rate_idx != started_rate_idx) break;
+        // The front end always streams at 1.152 MS/s (see sdr_start below) and the 576 kS/s mode is a
+        // decimation of this side, so a rate change is a DSP change: re-plan the stage-1 filters and
+        // start the 576 decimator clean. It used to break out of this loop and restart the source,
+        // which is the path that can leave bulk URBs in flight: the receiver stayed dead
+        // (status=error, sps=0) until the app was relaunched.
+        if (g_set.rate_idx != started_rate_idx) {
+            int idx = g_set.rate_idx;
+            if (idx < 0 || idx >= SRC_RATE_COUNT) idx = 0;
+            started_rate_idx = idx;
+            g_src_rate       = src_rate_table[idx];
+            s576_fill        = 0;
+            raw_carry        = 0;
+            dsp_set_rate(g_src_rate);
+            if (sdr_flush != NULL) (void)sdr_flush(sdr);
+            g_stat.effective_sps = g_src_rate;
+            ESP_LOGI(TAG, "rate now %u S/s (DSP), front end unchanged", (unsigned)g_src_rate);
+        }
         // Apply setting changes between blocks; the driver pauses the bulk stream for EP0 itself.
         uint32_t     f   = g_set.freq_hz;
         int          ppm = g_set.ppm;

@@ -15,6 +15,14 @@
 
 static const char TAG[] = "rspdx_tune";
 
+// The last tune, for #STAT (main/console.c). The driver's log goes to the same USB CDC as the
+// console protocol, so tools/tsdr.py cannot read it; these are what a tune can be checked with from
+// the host: the plan row it picked, the synthesizer frequency, register 0 and the expander word.
+volatile uint32_t g_rspdx_tune_row_khz;
+volatile uint32_t g_rspdx_tune_flo_khz;
+volatile uint32_t g_rspdx_tune_reg0;
+volatile uint32_t g_rspdx_tune_exp;
+
 #define MSI001_MODE_AM  0x01
 #define MSI001_MODE_VHF 0x02
 #define MSI001_MODE_B3  0x04
@@ -35,6 +43,9 @@ static const char TAG[] = "rspdx_tune";
 #define RSP1B_250_300   0x3F5F
 #define RSP1B_300_380   0x3C5F
 #define RSP1B_380_420   0x3E5F
+#define RSP1B_2_12      0x3CFF  // the 2-12 MHz bank: B1 and B0 low
+#define RSP1B_12_30     0x3EFF  // the 12-30 MHz bank: B0 low
+#define DXR2_LPF2       0x3DFF  // the 2 MHz low pass: B1 low
 
 typedef struct {
     uint32_t low_khz;
@@ -46,8 +57,15 @@ typedef struct {
     uint16_t expander;
 } plan_row_t;
 
-// RSPdx-R2 plan, 30 MHz - 1.766 GHz. HF direct sampling and the <30 MHz rows are out of scope.
+// RSPdx-R2 plan, 1 kHz - 2 GHz (libmirisdr-6 src/soft.c, hw_switch_freq_plan_rspdxr2). Below
+// 30 MHz the HF input comes in through the tuner's AM port with the upconverting mixer on, which
+// moves it up by 120 MHz before the second mixer: the synthesizer runs at 120 MHz + the channel and
+// if1_low is 0 (the high side). The 2 MHz low pass takes the bottom, then the 2-12 and 12-30 MHz
+// banks, instead of the VHF/B3/B45 inputs the higher rows use.
 static const plan_row_t plan[] = {
+    {0,      MSI001_MODE_AM, 1, 1, 16, 0, DXR2_LPF2},
+    {2000,   MSI001_MODE_AM, 1, 1, 16, 0, RSP1B_2_12},
+    {12500,  MSI001_MODE_AM, 1, 1, 16, 0, RSP1B_12_30},
     {30000, MSI001_MODE_AM, 1, 1, 16, 0, RSP1B_30_60},
     {32000, MSI001_MODE_AM, 1, 1, 16, 0, RSP1B_30_60},
     {35000, MSI001_MODE_AM, 1, 1, 16, 0, RSP1B_30_60},
@@ -63,7 +81,7 @@ static const plan_row_t plan[] = {
     {350000, MSI001_MODE_AM, 1, 1, 16, 7, RSP1B_380_420},
     {420000, MSI001_MODE_B45, 0, 0, 4, 0, RSP1B_VHF_B45},
     {960000, MSI001_MODE_BL, 0, 0, 2, 0, RSP1B_B3_L},
-    {1766001, 0, 0, 0, 0, 0, 0},
+    {2000001, 0, 0, 0, 0, 0, 0},
 };
 
 static const plan_row_t* plan_row(uint32_t hz) {
@@ -131,6 +149,7 @@ static esp_err_t fe_send(struct sdr_source* s, uint16_t word) {
         s->fe_dir   = w;
         s->fe_valid = true;
         s->fe_word  = word;  // the plan word this port was written with
+        g_rspdx_tune_exp = w;  // #STAT: the word the expander actually holds
     }
     return err;
 }
@@ -256,6 +275,10 @@ esp_err_t rspdx_tune(struct sdr_source* s, uint32_t channel_hz) {
     }
     s->tune_row_khz = row->low_khz;
     s->tune_ppm     = s->ppm;
+    g_rspdx_tune_row_khz = row->low_khz;
+    g_rspdx_tune_flo_khz = (uint32_t)(flo / 1000);
+    g_rspdx_tune_reg0    = reg0;
+    g_rspdx_tune_exp     = s->fe_dir;
     return ESP_OK;
 }
 
