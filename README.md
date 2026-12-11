@@ -1,8 +1,8 @@
-# Tanmatsu SDR — RTL-SDR receiver with DMR, TETRA and OpenRTX digital modes
+# Tanmatsu SDR — native SDRplay RSPdx-R2 and RTL-SDR receiver with DMR, TETRA and OpenRTX digital modes
 
-An SDR receiver app for the [Tanmatsu](https://docs.tanmatsu.cloud) (ESP32-P4). An RTL-SDR dongle
-goes into the USB-A host port; the app shows a spectrum and waterfall, demodulates NFM / AM / SSB /
-WFM and decodes the digital modes on the device itself:
+An SDR receiver app for the [Tanmatsu](https://docs.tanmatsu.cloud) (ESP32-P4). An SDRplay
+RSPdx-R2 — or an RTL-SDR dongle — goes into the USB-A host port; the app shows a spectrum and
+waterfall, demodulates NFM / AM / SSB / WFM and decodes the digital modes on the device itself:
 
 | Mode | What it does |
 |---|---|
@@ -22,6 +22,39 @@ This is a new app, not a continuation of the "Tanmatsu SDR" app in the app store
 [`esp-rtl-sdr`](https://github.com/hardcoreerik/esp-rtl-sdr), and installs next to it under its own
 name (`nl.tanmatsu.sdr-dv`, "SDR DMR/TETRA").
 
+## Two builds, one app
+
+The same sources build two apps, which install side by side:
+
+| Build | Front end | AppFS slug / name |
+|---|---|---|
+| `make build DEVICE=tanmatsu SDRPLAY=1` | SDRplay RSPdx-R2 on the USB-A port, native | `nl.tanmatsu.sdr-dv-rsp`, "SDR RSPdx" |
+| `make build DEVICE=tanmatsu` | RTL-SDR (RTL2832U) on the USB-A port | `nl.tanmatsu.sdr-dv`, "SDR DMR/TETRA" |
+
+This repository is about the first one: it drives the RSPdx-R2 directly, with no PC, no
+`sdrplay_apiService`, no WiFi and no network bridge. `components/esp_rspdx/` uploads the MIT
+`msi2500-pps` firmware into the MSi2500's RAM, configures the MSi001 and the RSPdx-R2 front end and
+streams `504_S8` at 2.304 MS/s, half-band decimating to the same 1.152 MS/s CU8 interface the DSP,
+the UI and the decoders already used — so nothing above the front end changed. The RTL-SDR build is
+the same app on the RTL2832U and keeps working.
+
+    make build DEVICE=tanmatsu SDRPLAY=1
+    make install DEVICE=tanmatsu SDRPLAY=1   # AppFS via BadgeLink; never make flash
+    make run DEVICE=tanmatsu SDRPLAY=1
+
+Releases carry `application.bin` — the AppFS payload only, no bootloader or partition table, so the
+system flash is never written — next to the ELF with its symbols.
+
+Status: tune and stream verified on the Tanmatsu (AppFS slug `nl.tanmatsu.sdr-dv-rsp`, "SDR RSPdx");
+`#STAT` reports `status=streaming`, `sps=1152000`, growing `blocks`, `drops=0`. The USB host and
+client tasks (`rspdx_usb_lib`, `rspdx_usb` in `rspdx_usb.c`) run at priority 9, below the
+radio/DSP task at 17 on core 1. Raising them towards that starves the console and the UI and
+leaves "Starting receiver..." on screen. Freq. corr. trims the MSi001's PLL, so the setting does
+what it does on an RTL-SDR. Antennas A, B and C are selectable (F2 → Antenna); notches, bias-T
+and the fine pads are not exposed yet. Stopping and restarting the front end inside one app run
+can leave USB URBs in flight; if the source must be restarted, exit to the launcher and launch
+the app again.
+
 ## Keys
 
 | Key | Action |
@@ -38,7 +71,7 @@ name (`nl.tanmatsu.sdr-dv`, "SDR DMR/TETRA").
 | F3 (yellow square) or `M`, then `0`-`9` | load a memory of the current bank |
 | F3 `S` then `0`-`9` | save frequency and mode to a memory of the current bank |
 | F3 then TAB / Fn+TAB | next / previous memory bank (0 – 9), then a number or `S` |
-| `Z` | wide / narrow spectrum (450 kHz / 56 kHz across the screen; 112 kHz in WFM) |
+| `Z` | wide / narrow spectrum (1.15 MHz / 144 kHz across the screen) |
 | SPACE | NFM, AM, LSB, USB, WFM: squelch on / off. DMR, TETRA: which timeslot is heard, AUTO → 1 → 2 (→ 3 → 4) → AUTO |
 | `S` | squelch level: `+` / `-` now move the level, `S` again gives them back to the gain |
 | F2 (orange triangle) | [settings](#settings) |

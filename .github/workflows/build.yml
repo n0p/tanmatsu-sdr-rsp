@@ -17,7 +17,9 @@ jobs:
         with:
           submodules: recursive # components/esp_rtl_sdr
       - run: make prepare
-      - run: make build DEVICE=${{ matrix.device }} FAT=1
+      # The SDRplay RSPdx-R2 front end (components/esp_rspdx) is what this repository is for. BUILD is
+      # pinned so the artifact layout below does not move to build/<device>-sdrplay.
+      - run: make build DEVICE=${{ matrix.device }} SDRPLAY=1 BUILD=build/${{ matrix.device }}
       - run: mv build/${{ matrix.device }}/bootloader/*.bin build/${{ matrix.device }}/
       - run: mv build/${{ matrix.device }}/bootloader/*.elf build/${{ matrix.device }}/
       - run: mv build/${{ matrix.device }}/partition_table/*.bin build/${{ matrix.device }}/
