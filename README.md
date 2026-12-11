@@ -489,6 +489,12 @@ receiver also has its own host test under `components/<name>/host/`.
 
 ## Limits
 
+- The native RSPdx-R2 build tunes 290 kHz – 2 GHz. Below 30 MHz it goes through the tuner's AM input
+  and its 120 MHz upconverting mixer, with the 2 MHz, 2-12 and 12-30 MHz filters. The floor is not
+  the chip's 1 kHz: the source places the channel fs/4 above the tuner's LO (288 kHz at 1.152 MS/s),
+  so a lower channel would need a negative LO. An inverted-IF mode (LO above the channel, IQ
+  conjugated) would reach the bottom of the chip's range; the plan and the tuning arithmetic for it
+  are not in yet.
 - Direct sampling (below 24 MHz) only with dongles for which the driver has it: RTL-SDR Blog V3 and
   Nooelec NESDR SMArt v5, on the Q branch. Whether a V4, which has an upconverter instead, tunes
   there is up to the driver; it has not been tried with this app. Without an HF antenna on the
