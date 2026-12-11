@@ -28,8 +28,12 @@ The same sources build two apps, which install side by side:
 
 | Build | Front end | AppFS slug / name |
 |---|---|---|
-| `make build DEVICE=tanmatsu SDRPLAY=1` | SDRplay RSPdx-R2 on the USB-A port, native | `nl.tanmatsu.sdr-dv-rsp`, "SDR RSPdx" |
-| `make build DEVICE=tanmatsu` | RTL-SDR (RTL2832U) on the USB-A port | `nl.tanmatsu.sdr-dv`, "SDR DMR/TETRA" |
+| `make build DEVICE=tanmatsu SDRPLAY=1` | SDRplay RSPdx-R2 on the USB-A port, native | `com.github.n0p.sdr-rsp`, "SDR RSPdx" |
+| `make build DEVICE=tanmatsu` | RTL-SDR (RTL2832U) on the USB-A port | `nl.tanmatsu.sdr-dv`, "SDR DMR/TETRA" (the store lists it as `com.github.n0p.sdr-dv`) |
+
+The slug is the app's identity: on a device it is the AppFS slug and the folder under `/sd/apps/`,
+and in the app store it is the project's directory, so it follows the `com.github.<account>.<app>`
+convention of the store. This repository publishes `com.github.n0p.sdr-rsp`.
 
 This repository is about the first one: it drives the RSPdx-R2 directly, with no PC, no
 `sdrplay_apiService`, no WiFi and no network bridge. `components/esp_rspdx/` uploads the MIT
@@ -45,7 +49,7 @@ the same app on the RTL2832U and keeps working.
 Releases carry `application.bin` — the AppFS payload only, no bootloader or partition table, so the
 system flash is never written — next to the ELF with its symbols.
 
-Status: tune and stream verified on the Tanmatsu (AppFS slug `nl.tanmatsu.sdr-dv-rsp`, "SDR RSPdx");
+Status: tune and stream verified on the Tanmatsu (AppFS slug `com.github.n0p.sdr-rsp`, "SDR RSPdx");
 `#STAT` reports `status=streaming`, `sps=1152000`, growing `blocks`, `drops=0`. The USB host and
 client tasks (`rspdx_usb_lib`, `rspdx_usb` in `rspdx_usb.c`) run at priority 9, below the
 radio/DSP task at 17 on core 1. Raising them towards that starves the console and the UI and

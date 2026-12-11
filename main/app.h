@@ -9,7 +9,7 @@
 #include "esp_err.h"
 #include "sdkconfig.h"
 
-#define APP_VERSION "0.3.0"
+#define APP_VERSION "0.3.1"
 
 // ---- Rates ---------------------------------------------------------------------------------------
 #define RTL_RATE      1152000u  // 28.8 MHz / 25, exact

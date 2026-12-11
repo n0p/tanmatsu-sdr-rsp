@@ -79,7 +79,7 @@ badgelink:
 	git clone https://github.com/badgeteam/esp32-component-badgelink.git badgelink
 	cd badgelink/tools; ./install.sh
 
-APP_SLUG ?= $(if $(filter 1,$(SDRPLAY)),nl.tanmatsu.sdr-dv-rsp,nl.tanmatsu.sdr-dv)
+APP_SLUG ?= $(if $(filter 1,$(SDRPLAY)),com.github.n0p.sdr-rsp,nl.tanmatsu.sdr-dv)
 APP_NAME ?= $(if $(filter 1,$(SDRPLAY)),SDR RSPdx,SDR DMR/TETRA)
 APP_REVISION ?= $(if $(filter 1,$(SDRPLAY)),1,29)
 METADATA_JSON ?= $(if $(filter 1,$(SDRPLAY)),metadata/metadata-rsp.json,metadata/metadata.json)
