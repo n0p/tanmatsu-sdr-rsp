@@ -1,0 +1,12 @@
+# Native SDRplay RSPdx R2 on the USB-A port. No WiFi, no ESP-Hosted, no network bridge.
+# CONFIG_SDRPLAY_NET is not set
+CONFIG_RSPDX_NATIVE=y
+# No task priorities here: CONFIG_ESP_MAIN_TASK_PRIORITY and CONFIG_USB_HOST_TASK_PRIORITY do not
+# exist in ESP-IDF v6.0.2 / espressif/usb, kconfgen drops them. The UI loop runs in the main task,
+# which ESP-IDF creates at ESP_TASK_MAIN_PRIO = 1; app_main raises it to 5 once the UI is up. The
+# RSPdx USB tasks are created at 9 in components/esp_rspdx/src/rspdx_usb.c and the audio task at 12.
+CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y
+# The bulk stream only ever reads: bias the DWC's internal FIFO to IN, which is the direction the
+# driver actually uses, instead of splitting it evenly.
+CONFIG_USB_HOST_HW_BUFFER_BIAS_IN=y
+CONFIG_PAX_COMPILE_ASYNC_RENDERER_NONE=y

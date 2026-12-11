@@ -1,3 +1,10 @@
+idf_build_get_property(idf_target IDF_TARGET)
+
+set(extra_requires "")
+if(DEFINED ENV{SDRPLAY} AND "$ENV{SDRPLAY}" STREQUAL "1")
+	list(APPEND extra_requires esp_rspdx)
+endif()
+
 idf_component_register(
 	SRCS
 		"main.c"
@@ -26,7 +33,7 @@ idf_component_register(
 		wear_levelling
 		nvs_flash
 		badge-bsp
-		esp_rtl_sdr
+		sdr_source
 		aprs_rx
 		wfm_rds
 		nxdn_rx
@@ -50,6 +57,7 @@ idf_component_register(
 		sdmmc
 		esp_hw_support
 		opus
+		${extra_requires}
 	INCLUDE_DIRS
 		"."
 )

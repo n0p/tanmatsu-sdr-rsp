@@ -1,0 +1,10 @@
+menu "SDRplay RSPdx R2 native front end"
+
+config RSPDX_NATIVE
+    bool "SDRplay RSPdx R2 on the USB-A port (native, no WiFi)"
+    default n
+    help
+        Builds components/esp_rspdx: the native MSi2500/MSi001 driver. Select it through
+        "make SDRPLAY=1"; the Makefile passes the flag to CMake before the component scan.
+
+endmenu

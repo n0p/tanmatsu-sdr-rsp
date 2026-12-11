@@ -4,10 +4,17 @@ PORT ?= /dev/ttyACM0
 
 # Build parameters
 IDF_VERSION ?= v6.0.2
+SDRPLAY ?= 0
+ifeq ($(SDRPLAY),1)
+BUILD ?= build/$(DEVICE)-sdrplay
+SDKCONFIG_DEFAULTS ?= sdkconfigs/general;sdkconfigs/$(DEVICE);sdkconfigs/$(DEVICE)-sdrplay
+SDKCONFIG ?= sdkconfig_$(DEVICE)_sdrplay
+else
 BUILD ?= build/$(DEVICE)
-FAT ?= 0
 SDKCONFIG_DEFAULTS ?= sdkconfigs/general;sdkconfigs/$(DEVICE)
 SDKCONFIG ?= sdkconfig_$(DEVICE)
+endif
+FAT ?= 0
 
 # SDK
 IDF_PATH ?= $(shell cat .IDF_PATH 2>/dev/null || test -d `pwd`/esp-idf && echo `pwd`/esp-idf || echo '$(HOME)/.espressif/$(IDF_VERSION)/esp-idf')
@@ -49,7 +56,11 @@ $(warning "Unknown device, defaulting to ESP32")
 IDF_TARGET ?= esp32
 endif
 
-IDF_PARAMS := -B $(BUILD) -DDEVICE=$(DEVICE) -DSDKCONFIG_DEFAULTS="$(SDKCONFIG_DEFAULTS)" -DSDKCONFIG=$(SDKCONFIG) -DIDF_TARGET=$(IDF_TARGET) -DFAT=$(FAT)
+IDF_PARAMS := -B $(BUILD) -DDEVICE=$(DEVICE) -DSDRPLAY=$(SDRPLAY) -DSDKCONFIG_DEFAULTS="$(SDKCONFIG_DEFAULTS)" -DSDKCONFIG=$(SDKCONFIG) -DIDF_TARGET=$(IDF_TARGET) -DFAT=$(FAT)
+
+# CMakeLists.txt reads this before sdkconfig exists (the component scan happens early), so it has
+# to be an environment variable and not only a -D cache entry.
+export SDRPLAY
 
 #####
 
@@ -68,20 +79,23 @@ badgelink:
 	git clone https://github.com/badgeteam/esp32-component-badgelink.git badgelink
 	cd badgelink/tools; ./install.sh
 
-APP_SLUG ?= nl.tanmatsu.sdr-dv
-APP_REVISION ?= 29
+APP_SLUG ?= $(if $(filter 1,$(SDRPLAY)),nl.tanmatsu.sdr-dv-rsp,nl.tanmatsu.sdr-dv)
+APP_NAME ?= $(if $(filter 1,$(SDRPLAY)),SDR RSPdx,SDR DMR/TETRA)
+APP_REVISION ?= $(if $(filter 1,$(SDRPLAY)),1,29)
+METADATA_JSON ?= $(if $(filter 1,$(SDRPLAY)),metadata/metadata-rsp.json,metadata/metadata.json)
 
 .PHONY: install
 install: build install-metadata
 install:
-	cd badgelink/tools; ./badgelink.sh appfs upload $(APP_SLUG) "SDR DMR/TETRA" $(APP_REVISION) ../../$(BUILD)/application.bin
+	cd badgelink/tools; ./badgelink.sh appfs upload $(APP_SLUG) "$(APP_NAME)" $(APP_REVISION) ../../$(BUILD)/application.bin
 
 # The launcher takes the name and the icon of an app from
 # /sd/apps/<slug>/metadata.json; the program itself stays in AppFS.
 .PHONY: install-metadata
 install-metadata:
 	cd badgelink/tools; ./badgelink.sh fs mkdir /sd/apps/$(APP_SLUG) || true
-	cd badgelink/tools; for f in metadata.json icon16.png icon32.png icon64.png; do \
+	cd badgelink/tools; ./badgelink.sh fs upload /sd/apps/$(APP_SLUG)/metadata.json ../../$(METADATA_JSON) || exit 1
+	cd badgelink/tools; for f in icon16.png icon32.png icon64.png; do \
 		./badgelink.sh fs upload /sd/apps/$(APP_SLUG)/$$f ../../metadata/$$f || exit 1; done
 
 # metadata/icon16.png, icon32.png and icon64.png from icon.png (needs ImageMagick); the
@@ -191,12 +205,25 @@ reconfigure: check-sdk checkbuildenv
 # Hardware
 
 .PHONY: flash
-flash: build
+flash:
+	@printf '%s\n' "ERROR: this is an AppFS application. Do not flash it as the main firmware." >&2
+	@printf '%s\n' "       Use: make install DEVICE=$(DEVICE) [SDRPLAY=1]   (BadgeLink, safe)" >&2
+	@printf '%s\n' "       To flash a main firmware on purpose, use 'make flash-main' or idf.py directly." >&2
+	@exit 1
+
+# Deliberate escape hatch for maintainers flashing a main firmware. Not for this app.
+.PHONY: flash-main
+flash-main: build
 	source "$(IDF_SOURCE)" && \
 	idf.py $(IDF_PARAMS) flash -p $(PORT)
 
 .PHONY: flashmonitor
-flashmonitor: build
+flashmonitor:
+	@printf '%s\n' "ERROR: this is an AppFS application. Use 'make install' (BadgeLink) and then 'make monitor'." >&2
+	@exit 1
+
+.PHONY: flashmonitor-main
+flashmonitor-main: build
 	source "$(IDF_SOURCE)" && \
 	idf.py $(IDF_PARAMS) flash -p $(PORT) monitor
 
