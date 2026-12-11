@@ -28,5 +28,14 @@ void dec_speech_out(const int16_t* pcm, int n);
 void dec_speech_reset(void);
 // Any task: the network (PLMN) of the TETRA cell the receiver is locked to. False if there is none.
 bool dec_tetra_plmn(unsigned* mcc, unsigned* mnc);
+// Any task: what the TETRA downlink receiver measures on the carrier it is sitting on. False when
+// it is not running, not in TETRA mode, or the uplink (Fn+U) is being received instead.
+typedef struct {
+    bool  locked;          // burst synchronisation
+    bool  decoding;        // locked, and a BSCH with a good CRC has been decoded: a TMO downlink
+    float freq_offset_hz;  // how far the carrier is from the tuned frequency
+    float snr_db;          // SNR estimate from the differential constellation
+} dec_tetra_carrier_t;
+bool dec_tetra_carrier(dec_tetra_carrier_t* out);
 // Any task: the most recent decoder events, newest first. Returns the number of lines copied.
 int dec_get_log(char lines[][DEC_LINE_LEN], int max);

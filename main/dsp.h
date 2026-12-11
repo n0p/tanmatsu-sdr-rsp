@@ -16,29 +16,77 @@ typedef struct {
     float re, im;
 } cf32_t;
 
+// 16-byte alignment for anything the P4's PIE vector loads (128 bits) read.
+#define DSP_ALIGNED16 __attribute__((aligned(16)))
+
 // Windowed-sinc lowpass with a Kaiser window. fc is the -6 dB cutoff as a fraction of the sample
 // rate (0..0.5). atten_db sets the stopband attenuation. Taps are normalised to unity DC gain.
 void dsp_design_lowpass(float* h, int ntaps, float fc, float atten_db);
 
 // ---- Stage 1: CU8 IQ -> cf32, combined fs/4 downshift + integer FIR + decimation -----------------
 // The wanted channel sits at +fs/4 in the raw stream (the tuner LO is parked fs/4 below it so the
-// tuner's DC spur and 1/f noise stay out of the channel). Decimation must be a multiple of 4, which
-// makes the fs/4 rotation a fixed per-tap sign/swap pattern that is folded into the coefficients.
-#define STAGE1_MAX_TAPS 64
+// tuner's DC spur and 1/f noise stay out of the channel). Decimation must be even: with an even step
+// the fs/4 rotation is exp(-j pi/2 j) (a per-tap sign and I/Q swap, folded into the coefficients)
+// times a fixed exp(-j pi/2 pos) that is 1 for step 4 or 8. For step 2 (the 576 kS/s broadcast-FM
+// path) that leftover is (-1)^m on the output, applied here so the phase stays put across blocks.
+//
+// The products run as int16 dot products on the P4's PIE (8 multiply-accumulates per
+// esp.vmulas.s16.xacc) over the interleaved I/Q stream, where the per-tap I/Q swap of the rotation
+// is just the parity of the slot: half of each coefficient vector is zero because a tap only feeds
+// one of the two accumulators. That takes stage 1 from ~365 to ~87 instructions per output
+// (40 taps, counted on the compiled object).
+// Loads must be 16-byte aligned, so the coefficients are stored once per window alignment (the
+// window of output i starts at 2*i*decim int16, an odd multiple of 8 bytes only for decim 2).
+// ntaps is rounded up to a multiple of 8 taps; the response is unchanged because the extra taps are
+// zero, and the group delay grows by at most 3.5 samples at the stage-1 rate. Without PIE (host
+// tests, other chips) a plain C loop gives exactly the same numbers.
+#define STAGE1_MAX_TAPS 96
+#define STAGE1_PHASES   2  // window alignments for the interleaved stream: (2*i*decim) & 7, 0 or 4
 
 typedef struct {
-    int16_t cI[STAGE1_MAX_TAPS];
-    int16_t cQ[STAGE1_MAX_TAPS];
-    int     ntaps;  // multiple of 4
-    int     decim;  // multiple of 4
+    int16_t cI[STAGE1_PHASES][2 * STAGE1_MAX_TAPS + 16];  // sign, I/Q swap and fs/4 rotation folded in
+    int16_t cQ[STAGE1_PHASES][2 * STAGE1_MAX_TAPS + 16];
+    // The same taps one per entry, for the plain C path: tap j multiplies I when j is even and Q when
+    // j is odd, so walking these skips the zero half of the interleaved vectors (half the MACs) and
+    // never needs the CU8 -> int16 widening pass.
+    int16_t hI[STAGE1_MAX_TAPS];
+    int16_t hQ[STAGE1_MAX_TAPS];
+    int     ntaps;  // multiple of 8, includes the zero padding
+    int     decim;  // 2, 4 or 8
+    int     flip;   // decim not a multiple of 4: alternate the sign of the output
     float   kI, kQ;  // DC term of the unsigned input, in accumulator units
     float   scale;   // accumulator -> +/-1.0 full scale
-} stage1_t;
+} DSP_ALIGNED16 stage1_t;
 
 void stage1_init(stage1_t* s, int ntaps, int decim, float fc, float atten_db);
 // Consumes whole decimation steps from raw (nsamp complex samples). Returns outputs written;
 // *consumed is the number of input samples that can be dropped (the rest must be kept as history).
 int stage1_run(const stage1_t* s, const uint8_t* raw, int nsamp, cf32_t* out, int* consumed);
+// The same filter over an int16 I/Q stream (interleaved, 0..255 nominal) that was already widened:
+// the 576 kS/s path decimates into int16 and skips the CU8 -> int16 pass here.
+int stage1_run_s16(const stage1_t* s, const int16_t* x, int nsamp, cf32_t* out, int* consumed);
+
+// ---- 2:1 decimator --------------------------------------------------------------------------------
+// CU8 IQ at 1.152 MS/s -> int16 I/Q (interleaved) or CU8 at 576 kS/s. The RSPdx's MSi2500 stops at
+// ~1.3 MS/s, so the 576 kS/s mode halves the stream in the DSP task instead of in the front end. A
+// lowpass with its cutoff well above fs/4 (not a halfband: the channel sits *at* fs/4 of the output
+// rate, where a halfband is already 6 dB down) whose transition only has to reach the band stage 1
+// keeps, so 25 taps are enough.
+#define DEC2_MAX_TAPS 56
+#define DEC2_PHASES   4
+#define DEC2_DECIM    2
+
+typedef struct {
+    int16_t c[DEC2_PHASES][DEC2_MAX_TAPS + 16];  // unity DC gain, Q15
+    int     ntaps;  // multiple of 8
+} DSP_ALIGNED16 dec2_t;
+
+// ntaps is rounded up to a multiple of 8. fc is the -6 dB cutoff as a fraction of 1.152 MS/s.
+void dec2_init(dec2_t* d, int ntaps, float fc, float atten_db);
+// History at the front of raw, as in stage1_run: *consumed is even and is what may be dropped.
+// out is interleaved I,Q int16 (units of one CU8 LSB, can overshoot 0..255 slightly). cu8, when not
+// NULL, gets the same stream rounded and clamped to CU8 for the spectrum and the raw capture tap.
+int  dec2_run(const dec2_t* d, const uint8_t* raw, int nsamp, int16_t* out, uint8_t* cu8, int* consumed);
 
 // ---- Complex float FIR decimator -----------------------------------------------------------------
 typedef struct {
@@ -70,6 +118,19 @@ void rfir_design(rfir_t* f, float fc, float atten_db);
 void rfir_reset(rfir_t* f);
 int  rfir_run(rfir_t* f, const float* in, int n, float* out);
 
+// ---- Complex NCO ---------------------------------------------------------------------------------
+// Multiplies a block by exp(-j 2 pi hz/fs n), keeping the oscillator on the unit circle. radio.c
+// uses it to move the demodulator instead of the hardware when the VFO is off the span centre
+// (SSB tunes its own oscillator at 48 kHz, after the channel filter, and does not use this one).
+typedef struct {
+    cf32_t osc, step;
+} nco_t;
+
+void nco_reset(nco_t* n);
+// hz may be negative; fs is the rate of the samples the oscillator will be applied to.
+void nco_tune(nco_t* n, float hz, float fs);
+void nco_run(nco_t* n, cf32_t* io, int count);
+
 // ---- Biquad (direct form II transposed) ----------------------------------------------------------
 typedef struct {
     float b0, b1, b2, a1, a2;
@@ -92,6 +153,18 @@ void dsp_fft_init(void);
 void dsp_fft(cf32_t* x, int n);
 // Hann window of length DSP_FFT_MAX (index with a stride for shorter transforms).
 extern float dsp_hann[DSP_FFT_MAX];
+
+// ---- PIE ------------------------------------------------------------------------------------------
+// Compares the int16 vector kernel against the C loop and, if they agree, lets the stage-1 filters
+// use it from then on. Returns 1 when the kernel is in use. Not called at boot: the console command
+// `pie` triggers it, so a core or port where the coprocessor hand-over does not work costs one
+// command instead of a boot loop.
+int dsp_pie_probe(void);
+
+// ---- FFT engine -----------------------------------------------------------------------------------
+// Runtime A/B between esp-dsp's transform (1) and the built-in one (0). Negative leaves it alone and
+// only reports; returns the engine that will be used, 1 or 0.
+int dsp_fft_esp_set(int on);
 
 // ---- Misc ----------------------------------------------------------------------------------------
 // atan2 approximation, max error about 1e-4 rad.

@@ -26,7 +26,7 @@ const char* cap_format(tap_t tap) {
 static uint32_t tap_rate(tap_t tap, demod_mode_t mode) {
     switch (tap) {
         case TAP_RAW:
-            return RTL_RATE;
+            return g_src_rate;
         case TAP_IF:
             return mode == MODE_WFM ? IF_RATE_WIDE : IF_RATE_NARROW;
         case TAP_CH:

@@ -496,6 +496,25 @@ bool dec_tetra_plmn(unsigned* mcc, unsigned* mnc) {
     return tetra_cell && g_set.mode == MODE_TETRA && g_stat.status == RADIO_STREAMING;
 }
 
+static bool tetra_ul_tuned(void);  // defined with the uplink helpers at the bottom of the TETRA section
+
+bool dec_tetra_carrier(dec_tetra_carrier_t* out) {
+    if (out == NULL) return false;
+    memset(out, 0, sizeof(*out));
+    if (tetra == NULL || tetra_ul_tuned() || g_set.mode != MODE_TETRA) return false;
+    tetra_rx_status_t st;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    st = tetra_st;
+    xSemaphoreGive(lock);
+    out->locked = st.locked != 0;
+    // time.valid is set by a BSCH that passed its CRC and cleared on every sync loss: noise can
+    // hold the training sequence lock for a moment, it never gets that far.
+    out->decoding       = st.locked && st.time.valid;
+    out->freq_offset_hz = st.freq_offset_hz;
+    out->snr_db         = st.evm_snr_db;
+    return true;
+}
+
 // A short data or status message: to the list of received messages (F5) and the log on the card.
 static void tetra_message(const tetra_rx_ev_signal_t* s, const char* dst) {
     const tetra_rx_cmce_t* c = &s->cmce;

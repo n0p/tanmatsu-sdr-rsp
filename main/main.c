@@ -8,6 +8,7 @@
 //   N A L U W D T     direct shortcuts: NFM / AM / LSB / USB / WFM / DMR / TETRA
 //   + / -             RF gain up / down           G           automatic gain on / off
 //   Z                 wide / narrow spectrum      volume keys audio volume (starts muted)
+//   V                 tune: the span moves, or the VFO inside it
 //   SPACE             NFM / AM / LSB / USB / WFM: squelch on / off
 //                     DMR / TETRA: timeslot that is heard, AUTO -> 1 -> 2 (-> 3 -> 4) -> AUTO
 //   S                 squelch level: + / - change it, S again (or ESC) goes back to + / - = gain
@@ -117,6 +118,10 @@ static void settings_load(void) {
     if (nvs_get_i32(h, "ppm", &i32) == ESP_OK && i32 >= -200 && i32 <= 200) g_set.ppm = i32;
     if (nvs_get_i32(h, "sq", &i32) == ESP_OK && i32 >= -200 && i32 <= 0) g_set.squelch_db = i32;
     if (nvs_get_i32(h, "zoom", &i32) == ESP_OK) g_set.zoom = i32 != 0;
+    if (nvs_get_i32(h, "vfo", &i32) == ESP_OK) g_set.vfo_mode = i32 != 0;
+    if (nvs_get_i32(h, "rateidx", &i32) == ESP_OK && i32 >= 0 && i32 < SRC_RATE_COUNT) g_set.rate_idx = i32;
+    if (nvs_get_i32(h, "fftbin", &i32) == ESP_OK && i32 >= 0 && i32 <= 3) g_set.fft_bins_idx = i32;
+    if (nvs_get_i32(h, "ant", &i32) == ESP_OK && i32 >= 0 && i32 <= 2) g_set.antenna = i32;
     if (nvs_get_u32(h, "stephz", &u32) == ESP_OK) {
         for (int i = 0; i < step_count; i++) {
             if (step_table[i] == u32) g_step_idx = i;
@@ -144,6 +149,10 @@ static void settings_save(void) {
     nvs_set_i32(h, "ppm", g_set.ppm);
     nvs_set_i32(h, "sq", g_set.squelch_db);
     nvs_set_i32(h, "zoom", g_set.zoom ? 1 : 0);
+    nvs_set_i32(h, "vfo", g_set.vfo_mode ? 1 : 0);
+    nvs_set_i32(h, "rateidx", g_set.rate_idx);
+    nvs_set_i32(h, "fftbin", g_set.fft_bins_idx);
+    nvs_set_i32(h, "ant", g_set.antenna);
     nvs_set_u32(h, "stephz", step_table[g_step_idx]);
     nvs_set_i32(h, "bank", g_mem_bank);
     nvs_set_i32(h, "lastgain", last_manual_gain);
@@ -492,6 +501,24 @@ void menu_item_text(int item, const char** label, char* value, size_t len) {
             *label = "Span";
             snprintf(value, len, "%s", g_set.zoom ? "narrow" : "wide");
             break;
+        case MENU_RATE: {
+            int idx = g_set.rate_idx;
+            if (idx < 0 || idx >= SRC_RATE_COUNT) idx = 0;
+            *label = "Sample rate";
+            snprintf(value, len, "%u.%03u MS/s", (unsigned)(src_rate_table[idx] / 1000000),
+                     (unsigned)(src_rate_table[idx] % 1000000 / 1000));
+            break;
+        }
+        case MENU_ANT:
+            *label = "Antenna";
+            snprintf(value, len, "%c", (char)('A' + (g_set.antenna % 3)));
+            break;
+        case MENU_FFT_BINS: {
+            int bins = 2048 >> (g_set.fft_bins_idx & 3);
+            *label = "FFT bins";
+            snprintf(value, len, "%d bins", bins);
+            break;
+        }
         case MENU_MODE:
             *label = "Mode";
             snprintf(value, len, "%s >", mode_names[g_set.mode]);
@@ -560,6 +587,24 @@ static void menu_change(int item, int dir) {
         }
         case MENU_SPAN:
             g_set.zoom = !g_set.zoom;
+            break;
+        case MENU_RATE:
+            g_set.rate_idx = wrap(g_set.rate_idx + dir, SRC_RATE_COUNT);
+            if (src_rate_table[g_set.rate_idx] >= SRC_RATE_2304) {
+                app_notice("Sample rate %u MS/s: double spectrum, more CPU and USB   (the stream restarts)",
+                           (unsigned)(src_rate_table[g_set.rate_idx] / 1000000));
+            } else {
+                app_notice("Sample rate %u MS/s   (the stream restarts)",
+                           (unsigned)(src_rate_table[g_set.rate_idx] / 1000000));
+            }
+            break;
+        case MENU_ANT:
+            g_set.antenna = wrap(g_set.antenna + dir, 3);
+            app_notice("Antenna %c   (the stream restarts)", (char)('A' + g_set.antenna));
+            break;
+        case MENU_FFT_BINS:
+            g_set.fft_bins_idx = wrap(g_set.fft_bins_idx + dir, 4);
+            app_notice("FFT bins: %d", 2048 >> g_set.fft_bins_idx);
             break;
         case MENU_MODE:
             mode_set(true);  // choose from the list instead of stepping through it
@@ -795,6 +840,18 @@ static void on_char(char c) {
         case 'Z':
             g_set.zoom = !g_set.zoom;
             settings_mark_dirty();
+            break;
+        case 'v':
+        case 'V':
+            // Which way the tuning keys go: the whole visible span, or the VFO inside a span that
+            // stands still (see the contract in ui.c).
+            g_set.vfo_mode = !g_set.vfo_mode;
+            settings_mark_dirty();
+            if (g_set.vfo_mode) {
+                app_notice("VFO mode: tuning moves the VFO inside the span   (V: the span moves again)");
+            } else {
+                app_notice("Span mode: tuning moves the whole span   (V: the VFO moves inside it)");
+            }
             break;
         case ' ':
             if (mode_is_digital(g_set.mode)) slot_next();
@@ -1057,6 +1114,8 @@ static void on_nav(int key, uint32_t mods, bool down) {
     }
 }
 
+volatile uint32_t g_loop_stage;
+
 static void handle_input(void) {
     bsp_input_event_t event;
     while (xQueueReceive(input_queue, &event, 0) == pdTRUE) {
@@ -1123,12 +1182,14 @@ void app_main(void) {
     }
 
     radio_reserve_memory();
-
     // Mute before anything else: the BSP has just re-initialised the codec.
     audio_init();
 
-    // The receiver does not use WiFi / BLE; keep the C6 radio off.
+    // The RTL-SDR build does not use WiFi / BLE; keep the C6 radio off. The network build lets
+    // the source component bring it up when it initialises (it needs the radio in application mode).
+#ifndef CONFIG_SDRPLAY_NET
     bsp_power_set_radio_state(BSP_POWER_RADIO_STATE_OFF);
+#endif
     leds_init();
 
     settings_load();
@@ -1161,17 +1222,33 @@ void app_main(void) {
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    // The USB host is installed here, on core 0: the host interrupt is bound to the core that
+    // installs it, and this keeps it off the DSP core. radio_start() only creates the task.
+    (void)radio_install();
     radio_start();
     ESP_LOGI(TAG, "Tanmatsu SDR %s started", APP_VERSION);
+    esp_log_level_set("*", ESP_LOG_INFO);
 
     const int64_t frame_us = 33000;
+    // The UI loop runs in the main task, which ESP-IDF creates at ESP_TASK_MAIN_PRIO (1, the lowest
+    // above idle) while the audio task (12) and the RSPdx USB event task (9) share core 0 and the
+    // console sits at 3: at 1 every one of them preempts each frame, and key presses wait for the
+    // next slot. 5 keeps it below audio and USB, which need to be served first, but above the
+    // console and the logging tasks.
+    vTaskPrioritySet(NULL, 5);
     for (;;) {
         int64_t t0 = esp_timer_get_time();
+        g_loop_stage = 1;
         handle_input();
+        g_loop_stage = 2;
         follow_poll_app();
+        g_loop_stage = 3;
         battery_update();
+        g_loop_stage = 4;
         ui_frame();
+        g_loop_stage = 5;
         leds_update();
+        g_loop_stage = 6;
         if (settings_dirty && esp_timer_get_time() - settings_dirty_at > 3000000) settings_save();
         int64_t spare = frame_us - (esp_timer_get_time() - t0);
         vTaskDelay(pdMS_TO_TICKS(spare > 2000 ? (TickType_t)(spare / 1000) : 2));

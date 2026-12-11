@@ -9,6 +9,8 @@
 bool ui_init(void);
 // Renders one frame and presents it.
 void ui_frame(void);
+// Clears the per-stage peaks that #STAT reports and resets.
+void ui_perf_reset(void);
 
 // The text of the bottom line, and whether it is a prompt or notice rather than the key help.
 void ui_help_text(char* text, size_t len, bool* highlight);

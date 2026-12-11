@@ -3,3 +3,4 @@ dependencies:
   badgeteam/badge-bsp: "=1.1.0"
   robotman2412/pax-gfx: "=2.2.2"
   espressif/usb: "1.6.0"
+  espressif/esp-dsp: "^1.5.0"

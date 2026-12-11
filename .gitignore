@@ -34,3 +34,4 @@ en_30039502v*.zip
 components/tetra_codec/host/build/
 components/tetra_rx/host/build/
 components/dmr_rx/host/build/
+hermes-sess

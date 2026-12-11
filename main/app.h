@@ -6,17 +6,29 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "dsp.h"
+#include "esp_err.h"
+#include "sdkconfig.h"
 
-#define APP_VERSION "0.2.0"
+#define APP_VERSION "0.3.0"
 
 // ---- Rates ---------------------------------------------------------------------------------------
 #define RTL_RATE      1152000u  // 28.8 MHz / 25, exact
 #define RTL_LO_OFFSET (RTL_RATE / 4)  // channel sits at +fs/4 above the tuner LO
-#define IF_RATE_NARROW 144000u  // stage 1 /8
-#define IF_RATE_WIDE   288000u  // stage 1 /4 (broadcast FM)
+#define IF_RATE_NARROW 144000u  // stage 1 /8 (1.152) or /16 (2.304)
+#define IF_RATE_WIDE   288000u  // stage 1 /4 (1.152) or /8 (2.304), broadcast FM
 #define CH_RATE_48K    48000u   // NFM / AM / DMR channel rate, also the audio rate
 #define CH_RATE_TETRA  72000u   // 4 samples per TETRA symbol
 #define AUDIO_RATE     48000u
+
+// Source rates the DSP chain can take without fractional resampling. Both keep the stage-1
+// outputs at 144 kHz (narrow) and 288 kHz (WFM), so the decoders and audio path do not change.
+#define SRC_RATE_1152  1152000u
+#define SRC_RATE_576   576000u
+#define SRC_RATE_2304  2304000u
+#define SRC_RATE_COUNT 2
+#define APP_SETTING_ANTENNA 1
+extern const uint32_t src_rate_table[SRC_RATE_COUNT];
+extern uint32_t       g_src_rate;  // source rate the DSP is currently running at
 
 typedef enum {
     MODE_NFM = 0,
@@ -71,6 +83,10 @@ typedef struct {
     volatile int          squelch_db;  // dBFS threshold for NFM/AM audio, <= -120 = open
     volatile int          volume;      // 0..100, 0 = muted (amplifier off)
     volatile bool         zoom;        // spectrum source: false = wideband raw, true = IF stream
+    volatile int          rate_idx;    // index into src_rate_table[]
+    volatile int          vfo_mode;    // 0 = tuning moves the span, 1 = tuning moves the VFO
+    volatile int          fft_bins_idx;// 0 = 2048, 1 = 1024, 2 = 512, 3 = 256
+    volatile int          antenna;     // RSPdx-R2 port: 0 = A, 1 = B, 2 = C
     // Timeslot whose speech goes to the speaker: 0 = automatic (the first one that talks), or the
     // slot number (DMR 1..2, TETRA 1..4).
     volatile int          dmr_slot;
@@ -104,6 +120,16 @@ typedef struct {
     volatile uint8_t        adc_min, adc_max;  // raw ADC range over the last second
     volatile uint32_t       clip_permille;     // share of raw samples at the ADC rails
     volatile uint32_t       blocks;
+    volatile uint32_t       blit_us;   // bsp_display_blit() of the last frame
+    volatile uint32_t       ui_text_us;  // last frame: update_*() (FFT, labels, panel text)
+    volatile uint32_t       ui_draw_us;  // last frame: spectrum + waterfall + widget + pastes
+    volatile uint32_t       ui_spec_us;  // last frame: draw_spectrum() alone
+    volatile uint32_t       ui_wf_us;    // last frame: draw_waterfall() alone
+    volatile uint32_t       ui_total_us; // last frame: everything ui_frame() did
+    // Worst case of each text stage since the last #STAT, in order: spectrum, view+band, scale, top,
+    // panel, help. A single label rebuild by pax costs over a hundred milliseconds, and as the average
+    // hides it, the peak is what has to be watched.
+    volatile uint32_t       ui_max_us[6];
     volatile bool           squelch_open;
     volatile bool           direct;      // below 24 MHz: the RTL2832 samples the antenna itself, no tuner
     volatile bool           rtl_agc;     // ... with its digital AGC on
@@ -138,6 +164,9 @@ extern app_follow_t g_follow;
 
 // ---- Radio / DSP task (radio.c) ------------------------------------------------------------------
 void radio_reserve_memory(void);  // call before the rest of the app allocates
+// Brings the USB front end up in the calling task; call it from app_main so the host interrupt is
+// not taken on the DSP core. radio_start() calls it too if that was skipped.
+esp_err_t radio_install(void);
 void radio_start(void);
 // The part of the spectrum a mode demodulates, in Hz relative to the tuned frequency (which is the
 // suppressed carrier in the SSB modes, so their band lies to one side of it).
@@ -168,7 +197,7 @@ extern scope_t g_scope;
 
 // ---- Capture taps (capture.c) --------------------------------------------------------------------
 typedef enum {
-    TAP_RAW = 0,  // CU8 IQ at RTL_RATE, channel at +fs/4
+    TAP_RAW = 0,  // CU8 IQ at g_src_rate, channel at +fs/4
     TAP_IF,       // CS16 IQ at the stage-1 rate
     TAP_CH,       // CS16 IQ at the channel rate (48k or 72k), before the channel filter
     TAP_FM,       // S16 discriminator output at 48k (pi rad == 32767)
@@ -339,6 +368,9 @@ typedef enum {
     MENU_SQUELCH,
     MENU_STEP,
     MENU_SPAN,
+    MENU_RATE,
+    MENU_ANT,
+    MENU_FFT_BINS,
     MENU_MODE,
     MENU_DMR_SLOT,
     MENU_TETRA_SLOT,
@@ -405,9 +437,16 @@ extern volatile int   g_step_idx;
 // Tuning helpers shared by the keyboard and the console.
 // Below 24 MHz only dongles with direct sampling (RTL-SDR Blog V3 and compatibles) or an HF
 // upconverter (V4) can tune. The lowest channel is the driver's 24 kHz plus the LO offset.
+// The network variant drives an RSPdx R2, which covers 1 kHz - 2 GHz; the bridge still needs the
+// channel to sit fs/4 above its LO, so the floor is the LO offset plus a little.
+#ifdef CONFIG_SDRPLAY_NET
+#define FREQ_MIN_HZ (100000u + RTL_LO_OFFSET)
+#define FREQ_MAX_HZ 2000000000u
+#else
 #define FREQ_MIN_HZ (24000u + RTL_LO_OFFSET)
-#define DIRECT_SAMPLING_BELOW_HZ 24000000u
 #define FREQ_MAX_HZ 1766000000u
+#endif
+#define DIRECT_SAMPLING_BELOW_HZ 24000000u
 void app_set_freq(uint32_t hz);
 void app_set_mode(demod_mode_t mode);
 void app_set_gain_idx(int idx);

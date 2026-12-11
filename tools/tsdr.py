@@ -45,6 +45,15 @@ def open_port(port):
     s.rts = True
     s.timeout = 0.2
     s.open()
+    # Closing the tty with HUPCL drops DTR, which the USB-Serial-JTAG takes as a reset.
+    # Clear it so a console query does not reboot the app mid-stream.
+    try:
+        import termios
+        attrs = termios.tcgetattr(s.fd)
+        attrs[2] &= ~termios.HUPCL
+        termios.tcsetattr(s.fd, termios.TCSANOW, attrs)
+    except Exception:
+        pass
     return s
 
 

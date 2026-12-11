@@ -23,9 +23,13 @@
 #include "esp_rom_crc.h"
 #include "esp_timer.h"
 #include "recfmt.h"
+#include "sdr_source.h"
 #include "ui.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#ifdef CONFIG_RSPDX_NATIVE
+#include "rspdx_perf.h"
+#endif
 
 static void con_write(const char* data, size_t len) {
     while (len > 0) {
@@ -83,6 +87,12 @@ static void dump_base64(const char* kind, const char* header, const uint8_t* buf
     esp_log_level_set("*", ESP_LOG_INFO);
 }
 
+extern volatile uint32_t g_loop_stage;
+// radio.c: mean microseconds per 16 KB block spent in stage 1 and in the channel filters, over the
+// last second. cpu/dec above are permille of the same second, so the share is
+//   stage1_us * blocks_per_second / 10000  (blocks_per_second = sps / 8192)
+extern volatile uint32_t g_dsp_stage1_us, g_dsp_chan_us;
+
 static const char* status_name(radio_status_t s) {
     switch (s) {
         case RADIO_NO_DEVICE:
@@ -100,20 +110,29 @@ static void cmd_stat(void) {
     int gi = g_set.gain_idx;
     con_printf(
         "#STAT ver=%s status=%s freq=%u mode=%s gain_idx=%d gain=%d ppm=%d sq=%d vol=%d zoom=%d step=%d sps=%u "
-        "drops=%u cpu=%u dec=%u chan_db=%.1f adc=%u..%u clip=%u blocks=%u sql_open=%d fps=%.1f heap_int=%u heap_blk=%u heap_psram=%u\n",
+        "drops=%u cpu=%u dec=%u stage1_us=%u chan_us=%u chan_db=%.1f adc=%u..%u clip=%u blocks=%u sql_open=%d "
+        "fps=%.1f heap_int=%u heap_blk=%u heap_psram=%u stage=%u blit_us=%u text_us=%u draw_us=%u ui_us=%u spec_us=%u "
+        "wf_us=%u tmax=%u,%u,%u,%u,%u,%u\n",
         APP_VERSION, status_name(g_stat.status), (unsigned)g_set.freq_hz, mode_names[g_set.mode], gi,
         (gi >= 0 && gi < g_stat.gain_count) ? g_stat.gains[gi] : -1, g_set.ppm, g_set.squelch_db, g_set.volume,
         (int)g_set.zoom, g_step_idx, (unsigned)g_stat.effective_sps, (unsigned)g_stat.drops,
-        (unsigned)g_stat.cpu_permille, (unsigned)g_stat.dec_permille, (double)g_stat.chan_db, g_stat.adc_min, g_stat.adc_max,
+        (unsigned)g_stat.cpu_permille, (unsigned)g_stat.dec_permille, (unsigned)g_dsp_stage1_us,
+        (unsigned)g_dsp_chan_us, (double)g_stat.chan_db, g_stat.adc_min, g_stat.adc_max,
         (unsigned)g_stat.clip_permille, (unsigned)g_stat.blocks, (int)g_stat.squelch_open, (double)g_ui_fps,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)g_loop_stage, (unsigned)g_stat.blit_us,
+        (unsigned)g_stat.ui_text_us, (unsigned)g_stat.ui_draw_us, (unsigned)g_stat.ui_total_us,
+        (unsigned)g_stat.ui_spec_us, (unsigned)g_stat.ui_wf_us, (unsigned)g_stat.ui_max_us[0], (unsigned)g_stat.ui_max_us[1],
+        (unsigned)g_stat.ui_max_us[2], (unsigned)g_stat.ui_max_us[3], (unsigned)g_stat.ui_max_us[4],
+        (unsigned)g_stat.ui_max_us[5]);
+    ui_perf_reset();
     con_printf("#TEXT %s\n", g_stat.status_text);
-    con_printf("#TUNE step_hz=%u direct=%d rtl_agc=%d soft_off=%d bank=%d mem_ui=%d ts_dmr=%d ts_tetra=%d speaker_ts=%d "
-               "notice=%s\n",
+    con_printf("#TUNE step_hz=%u direct=%d rtl_agc=%d soft_off=%d vfo=%d bank=%d mem_ui=%d ts_dmr=%d ts_tetra=%d speaker_ts=%d "
+               "ant=%d notice=%s\n",
                (unsigned)step_table[g_step_idx], (int)g_stat.direct, (int)g_stat.rtl_agc, (int)g_stat.soft_off_hz,
-               g_mem_bank, (int)g_mem_ui, g_set.dmr_slot, g_set.tetra_slot, dec_speaker_slot(),
+               g_set.vfo_mode, g_mem_bank, (int)g_mem_ui, g_set.dmr_slot, g_set.tetra_slot, dec_speaker_slot(),
+               g_set.antenna,
                esp_timer_get_time() < g_notice_until ? g_notice : "");
     con_printf("#FOLLOW enabled=%d active=%d home=%u target=%u call=%u ann_seq=%u tdl_target=%u tdl_main=%u tdl_ul=%u "
                "activity_ms=%u\n",
@@ -447,6 +466,32 @@ static void cmd_rm(const char* name) {
     rec_sd_release();
 }
 
+#ifdef CONFIG_SDRPLAY_NET
+static void cmd_net(const char* args) {
+    char     host[64];
+    uint16_t port = 0;
+    if (*args == 0) {
+        sdr_net_get_endpoint(host, sizeof(host), &port);
+        con_printf("#NET host=%s port=%u status=%s freq=%u\n", host, (unsigned)port, g_stat.status_text,
+                   (unsigned)g_stat.effective_sps);
+        return;
+    }
+    char buf[96];
+    snprintf(buf, sizeof(buf), "%s", args);
+    char* colon = strrchr(buf, ':');
+    if (colon != NULL) {
+        *colon = 0;
+        port   = (uint16_t)atoi(colon + 1);
+    }
+    if (port == 0) {
+        sdr_net_get_endpoint(host, sizeof(host), &port);
+    }
+    esp_err_t err = sdr_net_set_endpoint(buf, port);
+    if (err == ESP_OK) con_printf("#OK net=%s:%u, reconnecting\n", buf, (unsigned)port);
+    else con_printf("#ERR net set failed: %s\n", esp_err_to_name(err));
+}
+#endif
+
 static void handle_line(char* line) {
     while (*line == ' ') line++;
     char* args = strchr(line, ' ');
@@ -461,6 +506,16 @@ static void handle_line(char* line) {
         cmd_stat();
     } else if (strcmp(line, "gains") == 0) {
         cmd_gains();
+#ifdef CONFIG_RSPDX_NATIVE
+    } else if (strcmp(line, "perf") == 0) {
+        // What the native RSPdx stream costs: the bulk callback's share of core 0 (block parse,
+        // halfband, ring send), the longest callback, the ring's level and what it lost.
+        rspdx_perf_t pf;
+        rspdx_get_perf(&pf);
+        con_printf("#PERF sps=%u cb_permille=%u cb_max_us=%u urbs=%u ring_bytes=%u drops=%u\n",
+                   (unsigned)pf.out_sps, (unsigned)pf.cb_permille, (unsigned)pf.cb_max_us, (unsigned)pf.urbs,
+                   (unsigned)pf.ring_bytes, (unsigned)pf.ring_drops);
+#endif
     } else if (strcmp(line, "freq") == 0 && *args) {
         app_set_freq((uint32_t)strtoul(args, NULL, 10));
         con_printf("#OK freq=%u\n", (unsigned)g_set.freq_hz);
@@ -491,6 +546,19 @@ static void handle_line(char* line) {
         g_set.zoom = atoi(args) != 0;
         settings_mark_dirty();
         con_printf("#OK zoom=%d\n", (int)g_set.zoom);
+    } else if (strcmp(line, "fftesp") == 0) {
+        // A/B of the spectrum transform: esp-dsp's radix-2 (1) against the built-in loop (0).
+        int want = (*args ? atoi(args) : -1);
+        con_printf("#OK fftesp=%d\n", dsp_fft_esp_set(want));
+    } else if (strcmp(line, "pie") == 0) {
+        // Tries the int16 vector kernel against the C loop and enables it if they agree. stage1_us
+        // and the USB callback's share of core 0 are the numbers to watch.
+        con_printf("#OK pie=%d\n", dsp_pie_probe());
+    } else if (strcmp(line, "vfo") == 0 && *args) {
+        // 1: tuning moves the demodulator and the hardware stays on the span (see radio.c).
+        g_set.vfo_mode = atoi(args) != 0;
+        settings_mark_dirty();
+        con_printf("#OK vfo=%d\n", g_set.vfo_mode);
     } else if (strcmp(line, "vol") == 0 && *args) {
         app_set_volume(atoi(args));
         con_printf("#OK vol=%d\n", g_set.volume);
@@ -558,6 +626,10 @@ static void handle_line(char* line) {
                    (unsigned)g_tetra_dl.target_hz, (unsigned)g_tetra_dl.call_id);
     } else if (strcmp(line, "msgs") == 0) {
         cmd_msgs();
+#ifdef CONFIG_SDRPLAY_NET
+    } else if (strcmp(line, "net") == 0) {
+        cmd_net(args);
+#endif
     } else if (strcmp(line, "ls") == 0) {
         cmd_ls();
     } else if (strcmp(line, "get") == 0) {
@@ -569,7 +641,7 @@ static void handle_line(char* line) {
         vTaskDelay(pdMS_TO_TICKS(100));
         app_exit_to_launcher();
     } else if (*line) {
-        con_printf("#ERR unknown command '%s' (stat declog msgs mem menu gains freq mode gain ppm sq zoom vol key hold cap shot recfmt sdslog sdstest follow followtest ul ls get rm exit)\n", line);
+        con_printf("#ERR unknown command '%s' (stat perf declog msgs mem menu gains freq mode gain ppm sq zoom vfo vol key hold cap shot recfmt sdslog sdstest follow followtest ul net ls get rm exit)\n", line);
     }
 }
 
